@@ -91,6 +91,27 @@ uint8_t cyc_render_chr(uint16_t a)
     return hw_cart.chr[i];
 }
 
+uint8_t cyc_render_line_chr(int y, uint16_t a)
+{
+    y = y < 0 ? 0 : y > 239 ? 239 : y;
+    if (!hw_frame_chr_ok[y] || !hw_cart.chr) return cyc_render_chr(a);
+    a &= 0x1FFF;
+    uint32_t i = hw_frame_chr_off[y][a >> 10] | (a & 0x3FFu);
+    if (hw_cart.chr_ram && hw_cart.chr_len) i %= hw_cart.chr_len;
+    if (!hw_cart.chr_ram && i >= hw_cart.chr_len) return 0;
+    return hw_cart.chr[i];
+}
+
+uint8_t cyc_render_line_sprite_chr(int y, uint16_t a) { return cyc_render_line_chr(y > 0 ? y - 1 : 0, a); }
+
+bool cyc_render_line_chr_same(int y0, int y1)
+{
+    y0 = y0 < 0 ? 0 : y0 > 239 ? 239 : y0;
+    y1 = y1 < 0 ? 0 : y1 > 239 ? 239 : y1;
+    if (!hw_frame_chr_ok[y0] || !hw_frame_chr_ok[y1]) return true;
+    return memcmp(hw_frame_chr_off[y0], hw_frame_chr_off[y1], sizeof(hw_frame_chr_off[0])) == 0;
+}
+
 uint8_t cyc_render_nametable(uint16_t a)
 {
     return ppu.ciram[(a & 0x3FF) | hw_cart_ciram_a10((uint16_t)(0x2000 | (a & 0xFFF)))];

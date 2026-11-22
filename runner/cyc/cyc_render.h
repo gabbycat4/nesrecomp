@@ -96,6 +96,18 @@ uint8_t cyc_render_line_mask(int y);
 
 const uint8_t *cyc_render_oam(void);              /* 256 bytes */
 uint8_t  cyc_render_chr(uint16_t ppu_addr);       /* $0000-$1FFF */
+/* CHR as visible line y was drawn with it, for games that switch CHR banks
+ * mid-frame (cyc_render_chr is the frame-end mapping). Background tiles of
+ * line y were fetched with line y's banks; its sprites were fetched during
+ * the line before (dots 257-320), so cyc_render_line_sprite_chr reads the
+ * banks of line y-1 (line 0: line 0's). Banks recorded at dot 1 of each line;
+ * falls back to cyc_render_chr where nothing was recorded (MMC5, or no frame
+ * drawn since a state load). The bank mapping only: CHR RAM contents are
+ * read as they are now. */
+uint8_t  cyc_render_line_chr(int y, uint16_t ppu_addr);
+uint8_t  cyc_render_line_sprite_chr(int y, uint16_t ppu_addr);
+/* Do lines y0 and y1 use the same CHR banks? (true where not recorded) */
+bool     cyc_render_line_chr_same(int y0, int y1);
 uint8_t  cyc_render_nametable(uint16_t ppu_addr); /* $2000-$2FFF */
 uint8_t  cyc_render_palette(int entry);           /* palette RAM $3F00 + entry (0-31), 6 bits */
 /* A palette RAM entry as ARGB, with the emphasis the picture's last line had. */

@@ -67,6 +67,8 @@ void cyc_mod_set_ppu_write_hook(CycModPpuWriteHook hook) { content_write_hook = 
 uint16_t hw_frame_index[256 * 240];
 CycLine  hw_frame_lines[240];
 uint8_t  hw_frame_bg[256 * 240];
+uint32_t hw_frame_chr_off[240][8];
+uint8_t  hw_frame_chr_ok[240];
 
 const CycLine *cyc_frame_lines(void) { return hw_frame_lines; }
 const uint8_t *cyc_frame_bg_opaque(void) { return hw_frame_bg; }
@@ -80,6 +82,11 @@ static inline void capture_line(int sl)
     l->ctrl = (uint8_t)(ppu.sprite_table << 3 | ppu.bg_table << 4 | ppu.sprite16 << 5);
     l->mask = (uint8_t)(ppu.greyscale | ppu.show_bg8 << 1 | ppu.show_spr8 << 2 | ppu.show_bg << 3 | ppu.show_spr << 4 |
                         ppu.emphasis << 5);
+    /* The CHR banks this line was drawn with: a game that switches banks
+     * mid-frame (Yo! Noid's HUD at the split) leaves other banks mapped at
+     * frame end. MMC5 maps CHR its own way: not recorded. */
+    if (hw_cart.mapper != 5) memcpy(hw_frame_chr_off[sl], hw_cart.chr_off, sizeof(hw_frame_chr_off[sl]));
+    hw_frame_chr_ok[sl] = hw_cart.mapper != 5;
 }
 
 /* Dots an open-bus bit of the PPU's CPU-side data bus holds a 1. */

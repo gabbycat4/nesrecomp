@@ -433,6 +433,12 @@ extern uint16_t hw_frame_index[256 * 240];
 /* cyc_core.h cyc_frame_lines / cyc_frame_bg_opaque. */
 extern CycLine  hw_frame_lines[240];
 extern uint8_t  hw_frame_bg[256 * 240];
+/* The CHR banks ($0000-$1FFF as eight 1 KB windows, hw_cart.chr_off) each
+ * visible line was drawn with, recorded with hw_frame_lines at dot 1; 0 in
+ * hw_frame_chr_ok = not recorded (MMC5, or no frame drawn since a state
+ * load). Observation only, and not part of a state. */
+extern uint32_t hw_frame_chr_off[240][8];
+extern uint8_t  hw_frame_chr_ok[240];
 extern uint32_t hw_frame_argb[256 * 240];
 
 void    ppu_power_on(void);
