@@ -1471,6 +1471,30 @@ static bool layers_draw(const CycLayer *L, int n, int pw, int ph)
     return true;
 }
 
+/* The picture changed size while running (a game's own view option): the
+ * window was sized - and an exclusive fullscreen mode chosen - for the old
+ * one at start, so refit it now. Borderless fullscreen needs nothing. */
+static void refit_window(void)
+{
+    if (!s_win) return;
+    Uint32 flags = SDL_GetWindowFlags(s_win);
+    int ww, wh;
+    window_size(SDL_GetWindowDisplayIndex(s_win), &ww, &wh);
+    if ((flags & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN_DESKTOP) {
+        /* the desktop's own resolution: the logical size alone fits it */
+    } else if (flags & SDL_WINDOW_FULLSCREEN) {
+        SDL_SetWindowFullscreen(s_win, 0);
+        SDL_SetWindowSize(s_win, ww, wh);
+        SDL_SetWindowFullscreen(s_win, SDL_WINDOW_FULLSCREEN);
+    } else if (ww != s_window_w || wh != s_window_h) {
+        SDL_SetWindowSize(s_win, ww, wh);
+    }
+    s_window_w = ww;
+    s_window_h = wh;
+    SDL_RenderSetLogicalSize(s_ren, s_tex_w, logical_h());
+    apply_picture_scale();
+}
+
 /* The game's layers for this picture, drawn; false: use the CPU picture. */
 static bool show_layers(const char *toast_title, int *w, int *h)
 {
@@ -1485,7 +1509,9 @@ static bool show_layers(const char *toast_title, int *w, int *h)
     int n = s_extras->present_layers(s_extras->ctx, s_ly, CYC_MAX_LAYERS, &pw, &ph);
     if (n <= 0 || n > CYC_MAX_LAYERS || pw <= 0 || ph <= 0 ||
         pw > CYC_PRESENT_MAX_DIMENSION || ph > CYC_PRESENT_MAX_DIMENSION) return false;
+    bool resized = s_tex && (pw != s_tex_w || ph != s_tex_h);
     if (!ensure_texture(pw, ph)) return false;   /* the window's layout (logical size) */
+    if (resized) refit_window();
     if (!layers_draw(s_ly, n, pw, ph)) return false;
     *w = pw; *h = ph;
     ++s_layered_count;
