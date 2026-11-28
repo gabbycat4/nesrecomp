@@ -1404,7 +1404,17 @@ static uint64_t      s_ly_ver[CYC_MAX_LAYERS];
 static CycLayer      s_ly[CYC_MAX_LAYERS];
 static int           s_ly_on = -1;          /* CYC_GPU_LAYERS, read once */
 static bool          s_layered;             /* the last show() drew layers */
-static long          s_layered_count;
+static long          s_layered_count, s_ly_created;
+
+/* Texture sizes: a power of two, at least 256. Creating a texture takes
+ * milliseconds; layers that change size every frame (sprite groups) grew
+ * their slot again and again early in a session (a stutter at the start). */
+static int layer_dim(int need, int have)
+{
+    int d = 256;
+    while (d < need) d *= 2;
+    return d > have ? d : have;
+}
 
 static void layers_release(void)
 {
@@ -1428,8 +1438,9 @@ static bool layers_draw(const CycLayer *L, int n, int pw, int ph)
         if (sl >= CYC_MAX_LAYERS || L[i].width <= 0 || L[i].height <= 0 || !L[i].pixels || L[i].stride < L[i].width)
             return false;
         if (!s_ly_tex[sl] || s_ly_tw[sl] < L[i].width || s_ly_th[sl] < L[i].height) {
-            int tw = L[i].width > s_ly_tw[sl] ? L[i].width : s_ly_tw[sl];
-            int th = L[i].height > s_ly_th[sl] ? L[i].height : s_ly_th[sl];
+            int tw = layer_dim(L[i].width, s_ly_tw[sl]);
+            int th = layer_dim(L[i].height, s_ly_th[sl]);
+            ++s_ly_created;
             if (s_ly_tex[sl]) SDL_DestroyTexture(s_ly_tex[sl]);
             s_ly_tex[sl] = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw, th);
             if (!s_ly_tex[sl]) { fprintf(stderr, "[gpu layers] texture: %s\n", SDL_GetError()); return false; }
@@ -2396,7 +2407,7 @@ int cyc_sdl_main(const char *title_in, int scale)
     cyc_hd_gpu_destroy(s_hd_gpu,false);s_hd_gpu=NULL;
 #endif
     layers_release();
-    if (s_layered_count) fprintf(stderr, "[gpu layers] %ld pictures drawn from layers\n", s_layered_count);
+    if (s_layered_count) fprintf(stderr, "[gpu layers] %ld pictures drawn from layers, %ld layer textures created\n", s_layered_count, s_ly_created);
     SDL_DestroyTexture(s_tex);
     SDL_DestroyRenderer(s_ren);
     SDL_DestroyWindow(s_win);
