@@ -1392,6 +1392,95 @@ static void present_shot(long frame)
 static bool s_emu_frame_active;
 static CycZapperState s_present_zapper;
 
+/* ---- GPU-composed pictures (cyc_host_extras.h present_layers) ----
+ * Each layer has a texture per slot, uploaded only when its version changes
+ * (once a machine frame for a game that builds its layers at the frame's
+ * end), and placed by the graphics card at fractional positions in the
+ * renderer's logical coordinates, which are the picture's pixels. */
+static SDL_Renderer *s_ly_ren;
+static SDL_Texture  *s_ly_tex[CYC_MAX_LAYERS];
+static int           s_ly_tw[CYC_MAX_LAYERS], s_ly_th[CYC_MAX_LAYERS];
+static uint64_t      s_ly_ver[CYC_MAX_LAYERS];
+static CycLayer      s_ly[CYC_MAX_LAYERS];
+static int           s_ly_on = -1;          /* CYC_GPU_LAYERS, read once */
+static bool          s_layered;             /* the last show() drew layers */
+static long          s_layered_count;
+
+static void layers_release(void)
+{
+    for (int i = 0; i < CYC_MAX_LAYERS; ++i) {
+        if (s_ly_tex[i]) SDL_DestroyTexture(s_ly_tex[i]);
+        s_ly_tex[i] = NULL; s_ly_ver[i] = 0; s_ly_tw[i] = s_ly_th[i] = 0;
+    }
+    s_ly_ren = NULL;
+}
+
+/* Upload what changed and draw. Returns false (nothing drawn) on any error. */
+static bool layers_draw(const CycLayer *L, int n, int pw, int ph)
+{
+    if (s_ren != s_ly_ren) {             /* a new renderer: the old textures went with the old one */
+        memset(s_ly_tex, 0, sizeof s_ly_tex); memset(s_ly_ver, 0, sizeof s_ly_ver);
+        memset(s_ly_tw, 0, sizeof s_ly_tw); memset(s_ly_th, 0, sizeof s_ly_th);
+        s_ly_ren = s_ren;
+    }
+    for (int i = 0; i < n; ++i) {
+        unsigned sl = L[i].slot;
+        if (sl >= CYC_MAX_LAYERS || L[i].width <= 0 || L[i].height <= 0 || !L[i].pixels || L[i].stride < L[i].width)
+            return false;
+        if (!s_ly_tex[sl] || s_ly_tw[sl] < L[i].width || s_ly_th[sl] < L[i].height) {
+            int tw = L[i].width > s_ly_tw[sl] ? L[i].width : s_ly_tw[sl];
+            int th = L[i].height > s_ly_th[sl] ? L[i].height : s_ly_th[sl];
+            if (s_ly_tex[sl]) SDL_DestroyTexture(s_ly_tex[sl]);
+            s_ly_tex[sl] = SDL_CreateTexture(s_ren, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, tw, th);
+            if (!s_ly_tex[sl]) { fprintf(stderr, "[gpu layers] texture: %s\n", SDL_GetError()); return false; }
+            SDL_SetTextureBlendMode(s_ly_tex[sl], SDL_BLENDMODE_BLEND);
+            SDL_SetTextureScaleMode(s_ly_tex[sl], SDL_ScaleModeNearest);
+            s_ly_tw[sl] = tw; s_ly_th[sl] = th; s_ly_ver[sl] = 0;
+        }
+        if (!L[i].version || s_ly_ver[sl] != L[i].version) {
+            SDL_Rect r = { 0, 0, L[i].width, L[i].height };
+            if (SDL_UpdateTexture(s_ly_tex[sl], &r, L[i].pixels, L[i].stride * 4) != 0) return false;
+            s_ly_ver[sl] = L[i].version;
+        }
+    }
+    SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
+    SDL_RenderClear(s_ren);
+    for (int i = 0; i < n; ++i) {
+        SDL_Rect clip = { 0, 0, pw, ph };
+        if (L[i].clip_w > 0 && L[i].clip_h > 0) {
+            clip.x = L[i].clip_x; clip.y = L[i].clip_y; clip.w = L[i].clip_w; clip.h = L[i].clip_h;
+        }
+        SDL_RenderSetClipRect(s_ren, &clip);
+        float k = L[i].scale > 0 ? L[i].scale : 1.0f;
+        SDL_Rect src = { 0, 0, L[i].width, L[i].height };
+        SDL_FRect dst = { L[i].x, L[i].y, (float)L[i].width * k, (float)L[i].height * k };
+        SDL_RenderCopyF(s_ren, s_ly_tex[L[i].slot], &src, &dst);
+    }
+    SDL_RenderSetClipRect(s_ren, NULL);
+    return true;
+}
+
+/* The game's layers for this picture, drawn; false: use the CPU picture. */
+static bool show_layers(const char *toast_title, int *w, int *h)
+{
+    if (s_ly_on < 0) { const char *e = getenv("CYC_GPU_LAYERS"); s_ly_on = !(e && e[0] == '0'); }
+    if (!s_ly_on || !s_extras || !s_extras->present_layers || s_set.linear_filter) return false;
+#ifndef CYC_WITH_RECOMP_UI
+    if (toast_title) return false;      /* the toast goes into the CPU picture */
+#else
+    (void)toast_title;
+#endif
+    int pw = 0, ph = 0;
+    int n = s_extras->present_layers(s_extras->ctx, s_ly, CYC_MAX_LAYERS, &pw, &ph);
+    if (n <= 0 || n > CYC_MAX_LAYERS || pw <= 0 || ph <= 0 ||
+        pw > CYC_PRESENT_MAX_DIMENSION || ph > CYC_PRESENT_MAX_DIMENSION) return false;
+    if (!ensure_texture(pw, ph)) return false;   /* the window's layout (logical size) */
+    if (!layers_draw(s_ly, n, pw, ph)) return false;
+    *w = pw; *h = ph;
+    ++s_layered_count;
+    return true;
+}
+
 static void show(bool loading, const char *toast_title, const char *toast_body)
 {
     int w, h;
@@ -1417,12 +1506,13 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
         }
     }
 #endif
-    if(!gpu_texture)pic=picture(&w,&h);
+    s_layered = !gpu_texture && show_layers(toast_title, &w, &h);
+    if(!gpu_texture && !s_layered)pic=picture(&w,&h);
 #ifdef CYC_WITH_RECOMP_UI
     /* Rewind captures refresh their exact preview above the presentation step.
      * A paused menu also needs the current preview. Ordinary GPU presents do
      * not need a second CPU composition of the same frame. */
-    if(gpu_texture){
+    if(gpu_texture || s_layered){
         if(menu_open()){
             int preview_w,preview_h;
             const uint32_t *preview=state_picture(&preview_w,&preview_h);
@@ -1430,7 +1520,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
         }
     }else cyc_state_ui_picture(pic,w,h);
 #endif
-    if (!ensure_texture(w, h)) return;
+    if (!s_layered && !ensure_texture(w, h)) return;
 #ifndef CYC_WITH_RECOMP_UI
     /* no runtime UI: the toast goes into a copy of the picture */
     static uint32_t *copy;
@@ -1448,6 +1538,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
     (void)toast_title;
     (void)toast_body;
 #endif
+    if (!s_layered) {
     if(!gpu_texture)SDL_UpdateTexture(s_tex, NULL, pic, w * 4);
     SDL_SetRenderDrawColor(s_ren, 0, 0, 0, 255);
     SDL_RenderClear(s_ren);
@@ -1459,6 +1550,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
     }
 #endif
     SDL_RenderCopy(s_ren, gpu_texture?gpu_texture:s_tex, NULL, &dst);
+    }
     CycZapperState gun;
     if (s_emu_frame_active) gun = s_present_zapper;
     else cyc_zapper_state(&gun);
@@ -1616,9 +1708,10 @@ static void ib_present(Uint64 deadline, const char *toast_title, const char *toa
 #endif
         SDL_RenderPresent(s_ren);
         Uint64 done = SDL_GetPerformanceCounter(), d = done - t;
-        if (pl) fprintf(pl, " [%llu at %+.2f shown %+.2f]", (unsigned long long)s_ib.i,
+        if (pl) fprintf(pl, " [%llu at %+.2f shown %+.2f%s]", (unsigned long long)s_ib.i,
                         (double)((long long)(t - s_ib.origin)) * 1000.0 / (double)freq,
-                        (double)((long long)(done - s_ib.origin)) * 1000.0 / (double)freq);
+                        (double)((long long)(done - s_ib.origin)) * 1000.0 / (double)freq,
+                        s_layered ? " gpu" : "");
         if (d > s_ib.step / 2) d = s_ib.step / 2;        /* a VSync wait is not drawing time */
         s_ib.draw = s_ib.draw ? (s_ib.draw * 7 + d) / 8 : d;
         s_ib.i++;
@@ -2302,6 +2395,8 @@ int cyc_sdl_main(const char *title_in, int scale)
 #ifdef NESRECOMP_CYCLE_HDPACK
     cyc_hd_gpu_destroy(s_hd_gpu,false);s_hd_gpu=NULL;
 #endif
+    layers_release();
+    if (s_layered_count) fprintf(stderr, "[gpu layers] %ld pictures drawn from layers\n", s_layered_count);
     SDL_DestroyTexture(s_tex);
     SDL_DestroyRenderer(s_ren);
     SDL_DestroyWindow(s_win);

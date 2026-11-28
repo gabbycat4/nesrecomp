@@ -72,6 +72,24 @@ struct RecompRuntimeUiItem;
 struct RecompRuntimeUiCallbacks;
 struct CycInputProfile;
 
+/* One layer of a GPU-composed picture (CycHostExtras.present_layers).
+ * Pixels are ARGB8888: alpha 0 = transparent, 0xFF = opaque. They belong to
+ * the game and must stay unchanged while (slot, version) is unchanged: the
+ * window uploads a slot's texture only when its version changes (version 0:
+ * upload every time). x, y place the layer's top-left in PICTURE pixels (the
+ * width x height present_layers returns) and may be fractional; each layer
+ * pixel covers scale x scale picture pixels. The clip rectangle (picture
+ * pixels, clip_w <= 0: the whole picture) limits it. */
+#define CYC_MAX_LAYERS 32
+typedef struct CycLayer {
+    const uint32_t *pixels;
+    int width, height, stride;          /* stride in pixels */
+    unsigned slot;                      /* 0 .. CYC_MAX_LAYERS-1 */
+    uint64_t version;
+    float x, y, scale;
+    int clip_x, clip_y, clip_w, clip_h;
+} CycLayer;
+
 typedef struct {
     const char *name;         /* "--widescreen" */
     bool        takes_value;
@@ -145,6 +163,17 @@ typedef struct CycHostExtras {
      * a second thread while it presents those pictures, so they stay evenly
      * spaced even when a frame takes most of its time to emulate. */
     bool present_from_snapshot;
+    /* Optional GPU-composed pictures (window only, nearest filtering only).
+     * Called instead of present for every picture, the machine frame's own
+     * and the in-between ones (after present_phase), with the same rules as
+     * present (present_from_snapshot: only the game's own snapshot). Fill up
+     * to max layers, back to front, set *width x *height to the picture's
+     * size (what present would return: the window lays it out the same) and
+     * return the count; return 0 to use present for this picture. The window
+     * draws the layers on the graphics card, so the CPU builds them once a
+     * machine frame instead of a whole picture every time. Env
+     * CYC_GPU_LAYERS=0 turns it off. */
+    int (*present_layers)(void *ctx, CycLayer *layers, int max, int *width, int *height);
 } CycHostExtras;
 
 const CycHostExtras *cyc_host_extras(void);
