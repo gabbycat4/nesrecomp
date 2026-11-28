@@ -80,7 +80,7 @@ struct CycInputProfile;
  * width x height present_layers returns) and may be fractional; each layer
  * pixel covers scale x scale picture pixels. The clip rectangle (picture
  * pixels, clip_w <= 0: the whole picture) limits it. */
-#define CYC_MAX_LAYERS 32
+#define CYC_MAX_LAYERS 64
 typedef struct CycLayer {
     const uint32_t *pixels;
     int width, height, stride;          /* stride in pixels */
