@@ -96,6 +96,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #ifdef _WIN32
 #include <direct.h>
 #define make_dir(p) _mkdir(p)
@@ -582,7 +583,27 @@ static int  s_pad_count;
  * buttons 0-3 face (A B X Y), 4/5 L1/R1, 6/7 L2/R2, 8 select, 9 start,
  * 10/11 stick clicks, 12 home, the first hat (else buttons 13-16) the
  * d-pad, axes 0/1 the left stick. Remap in the launcher if the order differs.
- * Devices with under 4 buttons (motion sensors) are left alone. */
+ * Only devices that look like a gamepad get one (6+ buttons and a d-pad hat
+ * or 2+ axes; not keyboards, mice, motion sensors or touchpads), and they
+ * are listed after every controller SDL knows, so "the first free
+ * controller" is never a stand-in for the player's real pad. */
+enum { GENERIC_MAX = 8 };
+static char s_generic_guid[GENERIC_MAX][40];
+static int  s_generic_count;
+static bool pad_is_generic(const char *guid)
+{
+    for (int i = 0; i < s_generic_count; ++i) if (!strcmp(s_generic_guid[i], guid)) return true;
+    return false;
+}
+static bool name_has(const char *name, const char *word)
+{
+    for (const char *p = name; *p; ++p) {
+        size_t k = 0;
+        while (word[k] && p[k] && tolower((unsigned char)p[k]) == word[k]) ++k;
+        if (!word[k]) return true;
+    }
+    return false;
+}
 static void pad_layouts(void)
 {
     static bool db_read;
@@ -616,7 +637,10 @@ static void pad_layouts(void)
         snprintf(clean, sizeof clean, "%s", name && *name ? name : "Generic gamepad");
         for (char *c = clean; *c; ++c) if (*c == ',') *c = ' ';
         SDL_JoystickClose(j);
-        if (nb < 4) continue;
+        if (nb < 6 || (nh < 1 && na < 2) || s_generic_count >= GENERIC_MAX) continue;
+        if (name_has(clean, "keyboard") || name_has(clean, "mouse") || name_has(clean, "motion") ||
+            name_has(clean, "touchpad") || name_has(clean, "accelerometer") || name_has(clean, "consumer control") ||
+            name_has(clean, "system control") || name_has(clean, "headset")) continue;
         int len = snprintf(map, sizeof map, "%s,%s,", guid, clean);
         int last = nh > 0 ? 12 : 16;                 /* with a hat, buttons 13-16 are not the d-pad */
         for (int b = 0; b <= last && b < nb && len < (int)sizeof map - 32; ++b)
@@ -625,7 +649,8 @@ static void pad_layouts(void)
             len += snprintf(map + len, sizeof map - len, "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,");
         if (na >= 2) len += snprintf(map + len, sizeof map - len, "leftx:a0,lefty:a1,");
         if (na >= 4) len += snprintf(map + len, sizeof map - len, "rightx:a2,righty:a3,");
-        if (SDL_GameControllerAddMapping(map) >= 0)
+        if (SDL_GameControllerAddMapping(map) >= 0 &&
+            (snprintf(s_generic_guid[s_generic_count++], sizeof s_generic_guid[0], "%s", guid), 1))
             printf("[cyc input] no layout known for \"%s\" (%s, %d buttons, %d axes, %d hats): using a generic one\n",
                    clean, guid, nb, na, nh);
         else
@@ -638,8 +663,15 @@ static void open_pads(void)
     for (int i = 0; i < s_pad_count; ++i) SDL_GameControllerClose(s_pads[i]);
     s_pad_count = 0;
     pad_layouts();
+    /* pass 0: controllers SDL knows; pass 1: those given the generic layout */
+    for (int pass = 0; pass < 2; ++pass)
     for (int i = 0; i < SDL_NumJoysticks() && s_pad_count < CYC_INPUT_MAX_PADS; ++i) {
         if (!SDL_IsGameController(i)) continue;
+        {
+            char g[40];
+            SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(i), g, sizeof g);
+            if (pad_is_generic(g) != (pass == 1)) continue;
+        }
         SDL_GameController *c = SDL_GameControllerOpen(i);
         if (!c) continue;
         SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(SDL_GameControllerGetJoystick(c)), s_pad_guid[s_pad_count],
