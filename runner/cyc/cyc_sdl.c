@@ -575,10 +575,69 @@ static SDL_GameController *s_pads[CYC_INPUT_MAX_PADS];
 static char s_pad_guid[CYC_INPUT_MAX_PADS][40];
 static int  s_pad_count;
 
+/* Controllers SDL has no layout for (many PS3 pads and clones, generic USB
+ * pads) are not "game controllers" and used to be skipped silently. First a
+ * gamecontrollerdb.txt beside the program (the community layout list) is
+ * read, if there is one; then any pad still unknown gets a generic layout:
+ * buttons 0-3 face (A B X Y), 4/5 L1/R1, 6/7 L2/R2, 8 select, 9 start,
+ * 10/11 stick clicks, 12 home, the first hat (else buttons 13-16) the
+ * d-pad, axes 0/1 the left stick. Remap in the launcher if the order differs.
+ * Devices with under 4 buttons (motion sensors) are left alone. */
+static void pad_layouts(void)
+{
+    static bool db_read;
+    if (!db_read) {
+        db_read = true;
+        char *base = SDL_GetBasePath();
+        if (base) {
+            char path[1024];
+            snprintf(path, sizeof path, "%sgamecontrollerdb.txt", base);
+            FILE *f = fopen(path, "r");
+            if (f) {
+                fclose(f);
+                int n = SDL_GameControllerAddMappingsFromFile(path);
+                printf("[cyc input] %s: %d controller layouts\n", path, n);
+            }
+            SDL_free(base);
+        }
+    }
+    static const char *const BTN[] = { "a", "b", "x", "y", "leftshoulder", "rightshoulder", "lefttrigger",
+                                       "righttrigger", "back", "start", "leftstick", "rightstick", "guide",
+                                       "dpup", "dpdown", "dpleft", "dpright" };
+    for (int i = 0; i < SDL_NumJoysticks(); ++i) {
+        if (SDL_IsGameController(i)) continue;
+        SDL_Joystick *j = SDL_JoystickOpen(i);
+        if (!j) continue;
+        int nb = SDL_JoystickNumButtons(j), na = SDL_JoystickNumAxes(j), nh = SDL_JoystickNumHats(j);
+        char guid[40], map[1024];
+        SDL_JoystickGetGUIDString(SDL_JoystickGetGUID(j), guid, sizeof guid);
+        const char *name = SDL_JoystickName(j);
+        char clean[128];
+        snprintf(clean, sizeof clean, "%s", name && *name ? name : "Generic gamepad");
+        for (char *c = clean; *c; ++c) if (*c == ',') *c = ' ';
+        SDL_JoystickClose(j);
+        if (nb < 4) continue;
+        int len = snprintf(map, sizeof map, "%s,%s,", guid, clean);
+        int last = nh > 0 ? 12 : 16;                 /* with a hat, buttons 13-16 are not the d-pad */
+        for (int b = 0; b <= last && b < nb && len < (int)sizeof map - 32; ++b)
+            len += snprintf(map + len, sizeof map - len, "%s:b%d,", BTN[b], b);
+        if (nh > 0)
+            len += snprintf(map + len, sizeof map - len, "dpup:h0.1,dpright:h0.2,dpdown:h0.4,dpleft:h0.8,");
+        if (na >= 2) len += snprintf(map + len, sizeof map - len, "leftx:a0,lefty:a1,");
+        if (na >= 4) len += snprintf(map + len, sizeof map - len, "rightx:a2,righty:a3,");
+        if (SDL_GameControllerAddMapping(map) >= 0)
+            printf("[cyc input] no layout known for \"%s\" (%s, %d buttons, %d axes, %d hats): using a generic one\n",
+                   clean, guid, nb, na, nh);
+        else
+            printf("[cyc input] \"%s\" (%s): generic layout refused: %s\n", clean, guid, SDL_GetError());
+    }
+}
+
 static void open_pads(void)
 {
     for (int i = 0; i < s_pad_count; ++i) SDL_GameControllerClose(s_pads[i]);
     s_pad_count = 0;
+    pad_layouts();
     for (int i = 0; i < SDL_NumJoysticks() && s_pad_count < CYC_INPUT_MAX_PADS; ++i) {
         if (!SDL_IsGameController(i)) continue;
         SDL_GameController *c = SDL_GameControllerOpen(i);
@@ -2053,7 +2112,8 @@ int cyc_sdl_main(const char *title_in, int scale)
                 apply_picture_scale();
                 cyc_video_window_resized(ow, oh);
             }
-            else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED) open_pads();
+            else if (ev.type == SDL_CONTROLLERDEVICEADDED || ev.type == SDL_CONTROLLERDEVICEREMOVED ||
+                     ev.type == SDL_JOYDEVICEADDED) open_pads();   /* a pad without a layout only says JOYDEVICEADDED */
             else if (ev.type == SDL_KEYDOWN) {
 #ifdef CYC_DEV_UI
                 if (!ev.key.repeat
