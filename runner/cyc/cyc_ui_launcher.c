@@ -198,6 +198,7 @@ int cyc_ui_launcher(CycSettings *settings, const char *settings_path, const CycH
     static char out_rom[1024], name[256];
     static uint8_t sha[1][32];
     static const char *const FDS_PATTERNS[] = { "*.fds", "*.qd" };
+    cyc_hide_virtual_pads();   /* before the launcher starts SDL */
     static const char *shortcut_labels[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS];
     static char game_labels[CYC_INPUT_PLAYERS][CYC_GAME_BUTTONS][96];
     static int default_key[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS], default_pad[RECOMP_LAUNCHER_MAX_ASSIST_BINDINGS];

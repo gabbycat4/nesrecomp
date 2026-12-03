@@ -658,6 +658,50 @@ static void pad_layouts(void)
     }
 }
 
+/* Virtual controllers (Linux bus 0x06, uinput: tools such as Vocalinux that
+ * create a copy of the player's pad) doubled every press: the launcher and
+ * the in-game menu jumped over items and changed settings by accident. While
+ * a real pad (USB or Bluetooth) is connected, they are hidden from SDL for
+ * the launcher, the menu and the game alike (SDL_GAMECONTROLLER_IGNORE_DEVICES,
+ * set before SDL_Init). A virtual pad alone is kept (Steam's report USB).
+ * CYC_KEEP_VIRTUAL_PADS=1 keeps them. */
+void cyc_hide_virtual_pads(void)
+{
+    static bool done;
+    if (done) return;
+    done = true;
+    const char *keep = getenv("CYC_KEEP_VIRTUAL_PADS");
+    if (keep && keep[0] == '1') return;
+    bool was = SDL_WasInit(SDL_INIT_JOYSTICK) != 0;
+    if (!was && SDL_InitSubSystem(SDL_INIT_JOYSTICK) != 0) return;
+    int n = SDL_NumJoysticks();
+    bool real = false;
+    for (int i = 0; i < n; ++i) {
+        SDL_JoystickGUID g = SDL_JoystickGetDeviceGUID(i);
+        unsigned bus = g.data[0] | (unsigned)g.data[1] << 8;
+        real |= bus == 0x03 || bus == 0x05;
+    }
+    char list[512] = "";
+    size_t len = 0;
+    const char *old = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
+    if (old && *old) len = (size_t)snprintf(list, sizeof list, "%s", old);
+    int hidden = 0;
+    for (int i = 0; real && i < n && len < sizeof list - 16; ++i) {
+        SDL_JoystickGUID g = SDL_JoystickGetDeviceGUID(i);
+        unsigned bus = g.data[0] | (unsigned)g.data[1] << 8;
+        if (bus != 0x06) continue;
+        unsigned v = SDL_JoystickGetDeviceVendor(i), p = SDL_JoystickGetDeviceProduct(i);
+        len += (size_t)snprintf(list + len, sizeof list - len, "%s0x%04x/0x%04x", len ? "," : "", v, p);
+        const char *name = SDL_JoystickNameForIndex(i);
+        printf("[cyc input] hiding virtual controller \"%s\" (%04x/%04x), a copy of a real pad "
+               "(CYC_KEEP_VIRTUAL_PADS=1 keeps it)\n", name ? name : "?", v, p);
+        ++hidden;
+    }
+    if (hidden) SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, list);
+    if (!was) SDL_QuitSubSystem(SDL_INIT_JOYSTICK);
+    fflush(stdout);
+}
+
 static void open_pads(void)
 {
     for (int i = 0; i < s_pad_count; ++i) SDL_GameControllerClose(s_pads[i]);
@@ -1819,7 +1863,14 @@ static void ib_present(Uint64 deadline, const char *toast_title, const char *toa
          * all its in-between pictures and showed its picture early, the next
          * one late again: 150 of 240 pictures a second (Mega Man 2's stage
          * select, an even/odd rhythm that held for minutes). Leave it out. */
-        if (deadline == ~(Uint64)0 && t < at && s_emu_done && SDL_SemValue(s_emu_done) > 0) {
+        /* Only when it would push that picture late: the frame's own picture
+         * is held until one frame period after the last (s_pic_due, steady
+         * pictures), so a picture that ends well before then delays nothing.
+         * Dropping those too halved the rate wherever a frame emulates fast
+         * (Mega Man 2's menus and game over: 120 pictures a second, Dec 3). */
+        const Uint64 own_due = s_ib.origin + s_ib.frame_ticks - freq / 5000;
+        const bool fits = !s_vsync_active && at + s_ib.step / 2 + freq / 1000 <= own_due;
+        if (deadline == ~(Uint64)0 && t < at && !fits && s_emu_done && SDL_SemValue(s_emu_done) > 0) {
             if (pl) fprintf(pl, " [%llu dropped]", (unsigned long long)s_ib.i);
             break;
         }
@@ -1969,6 +2020,7 @@ int cyc_sdl_main(const char *title_in, int scale)
      * input for an unfocused application unless told otherwise. */
     if (s_hidden) SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     cyc_diagnostics_note("initializing SDL video/controllers/audio");
+    cyc_hide_virtual_pads();
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER | SDL_INIT_JOYSTICK | SDL_INIT_AUDIO) != 0) {
         char message[700]; snprintf(message, sizeof(message), "SDL initialization failed: %s", SDL_GetError());
         cyc_diagnostics_error("%s\n", message);

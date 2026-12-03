@@ -93,6 +93,8 @@ typedef struct {
     unsigned shortcut_off;                     /* bitmask to deactivate CycShortcuts the system cannot use */
 } CycBindings;
 
+/* Hide virtual copies of a controller (cyc_sdl.c): call before SDL_Init. */
+void cyc_hide_virtual_pads(void);
 void cyc_bindings_default(CycBindings *b);
 void cyc_bindings_profile(CycBindings *b, const CycInputProfile *profile);
 const char *cyc_game_button_key(int button);
