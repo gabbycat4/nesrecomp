@@ -522,6 +522,19 @@ static void window_size(int display, int *w, int *h)
 
 static int s_window_w, s_window_h;              /* the windowed size last asked for */
 
+void cyc_host_display_set(int vsync, int integer_scale, int linear_filter)
+{
+    if (vsync >= 0) s_set.vsync = vsync != 0;                 /* the window loop applies it each frame */
+    if (integer_scale >= 0) s_set.integer_scale = integer_scale != 0;
+    if (linear_filter >= 0) s_set.linear_filter = linear_filter != 0;
+}
+void cyc_host_display_get(int *vsync, int *integer_scale, int *linear_filter)
+{
+    if (vsync) *vsync = s_set.vsync;
+    if (integer_scale) *integer_scale = s_set.integer_scale;
+    if (linear_filter) *linear_filter = s_set.linear_filter;
+}
+
 static void apply_settings(void)
 {
     CycAudioSynthesis synthesis = s_set.audio_synthesis == 1
@@ -1790,6 +1803,21 @@ static Uint64 paced_frame_ticks(double frame_seconds, Uint64 freq, bool online, 
     double seconds = frame_seconds;
     if (allowed && !online && rate >= 240 && rate % 60 == 0 && fabs(frame_seconds * 60.0988 - 1.0) < 0.001)
         seconds = 1.0 / 59.94;
+    /* A 60 Hz TV (plasma, CRT) or monitor with VSync on and no in-between
+     * pictures: pace the console at the display's own rate (60.00 or 59.94),
+     * so the 0.16% between the NES's 60.0988 and the screen's 60 never drops
+     * a picture (one every ~10 s). The audio is stretched the same way. */
+    else if (allowed && !online && rate <= 60 && s_set.vsync && s_win && fabs(frame_seconds * 60.0988 - 1.0) < 0.001) {
+        static int hz, asked;
+        if (asked-- <= 0) {                                   /* the display's rate, asked again every ~2 s */
+            SDL_DisplayMode m;
+            int d = SDL_GetWindowDisplayIndex(s_win);
+            hz = d >= 0 && SDL_GetCurrentDisplayMode(d, &m) == 0 ? m.refresh_rate : 0;
+            asked = 120;
+        }
+        if (hz == 60) seconds = 1.0 / 60.0;
+        else if (hz == 59) seconds = 1.0 / 59.94;
+    }
     *stretch = seconds / frame_seconds;
     if (seconds != reported) {
         reported = seconds;

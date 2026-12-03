@@ -178,6 +178,13 @@ typedef struct CycHostExtras {
 
 const CycHostExtras *cyc_host_extras(void);
 
+/* The window's display settings, for a game's own screen preset (a menu row:
+ * "high-refresh monitor" / "60 Hz TV"). A value < 0 is left as it is. Takes
+ * effect when the menu applies its change; saved with the settings. Get
+ * reads the current values (any pointer may be NULL). */
+void cyc_host_display_set(int vsync, int integer_scale, int linear_filter);
+void cyc_host_display_get(int *vsync, int *integer_scale, int *linear_filter);
+
 /* The host's --no-save policy also applies to game-owned password sidecars.
  * Available before the launcher opens and before power_on / option callbacks.
  * Explicit command-line passwords may still be used without loading a save. */
