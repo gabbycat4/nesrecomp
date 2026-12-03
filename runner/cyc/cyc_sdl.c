@@ -1794,6 +1794,7 @@ static void show(bool loading, const char *toast_title, const char *toast_body)
  * 0.26% before it is queued (a pitch change of 4.6 cents), so the queue
  * neither drains nor crackles. Not while online (both sides keep the
  * console's rate) or for PAL. CYC_PACE_5994=0 turns it off. */
+static int s_display_hz;   /* the window's display refresh (paced_frame_ticks, 60 pictures with VSync) */
 static Uint64 paced_frame_ticks(double frame_seconds, Uint64 freq, bool online, double *stretch)
 {
     static int allowed = -1;
@@ -1808,15 +1809,15 @@ static Uint64 paced_frame_ticks(double frame_seconds, Uint64 freq, bool online, 
      * so the 0.16% between the NES's 60.0988 and the screen's 60 never drops
      * a picture (one every ~10 s). The audio is stretched the same way. */
     else if (allowed && !online && rate <= 60 && s_set.vsync && s_win && fabs(frame_seconds * 60.0988 - 1.0) < 0.001) {
-        static int hz, asked;
+        static int asked;
         if (asked-- <= 0) {                                   /* the display's rate, asked again every ~2 s */
             SDL_DisplayMode m;
             int d = SDL_GetWindowDisplayIndex(s_win);
-            hz = d >= 0 && SDL_GetCurrentDisplayMode(d, &m) == 0 ? m.refresh_rate : 0;
+            s_display_hz = d >= 0 && SDL_GetCurrentDisplayMode(d, &m) == 0 ? m.refresh_rate : 0;
             asked = 120;
         }
-        if (hz == 60) seconds = 1.0 / 60.0;
-        else if (hz == 59) seconds = 1.0 / 59.94;
+        if (s_display_hz == 60) seconds = 1.0 / 60.0;
+        else if (s_display_hz == 59) seconds = 1.0 / 59.94;
     }
     *stretch = seconds / frame_seconds;
     if (seconds != reported) {
@@ -2526,6 +2527,49 @@ int cyc_sdl_main(const char *title_in, int scale)
         if (fast || s_uncapped) {
             next = tnow;
             continue;
+        }
+        {
+            /* VSync lock: 60 pictures a second (no in-between pictures), VSync
+             * on, a 60 / 59.94 Hz display (a TV, a CRT). The display is the
+             * clock: the present above waited for the refresh, so the next
+             * frame starts now. Waiting for the wall clock as well made the
+             * two clocks beat: frames of 8 to 37 ms instead of 16.7, a third
+             * of a second's frames shown twice (plasma TV, Dec 3). Never
+             * faster than 90% of a frame, in case a driver ignores VSync.
+             * CYC_VSYNC_LOCK=0 turns it off.
+             * It must never slow the game: when the presents themselves take
+             * longer than a refresh (XFCE's compositor syncing a second time:
+             * 16 and 30 ms alternating, the game at ~40 frames a second, Dec 3)
+             * the lock turns itself off for the session and the wall clock
+             * paces the game again. */
+            static int lock_allowed = -1;
+            static Uint64 lock_prev, lock_sum;
+            static int lock_n;
+            if (lock_allowed < 0) { const char *e = getenv("CYC_VSYNC_LOCK"); lock_allowed = !(e && e[0] == '0'); }
+            const bool lock = lock_allowed && s_vsync_active && !online && !loading &&
+                              !(s_extras && s_extras->present_phase && s_extras->present_rate > 60) &&
+                              (s_display_hz == 60 || s_display_hz == 59);
+            if (lock) {
+                Uint64 t = SDL_GetPerformanceCounter(), floor_t = lock_prev + frame_ticks * 9 / 10;
+                if (lock_prev && t > lock_prev && t - lock_prev < freq) { lock_sum += t - lock_prev; ++lock_n; }
+                if (lock_n == 120) {                         /* 2 s: slower than the game? */
+                    if (lock_sum > (Uint64)lock_n * frame_ticks * 105 / 100) {
+                        fprintf(stderr, "window: VSync lock off: the display took %.1f ms a picture (%.1f expected) - "
+                                "a desktop compositor syncing too? (XFCE: Window Manager Tweaks, Compositor)\n",
+                                (double)lock_sum / lock_n * 1000.0 / (double)freq, (double)frame_ticks * 1000.0 / (double)freq);
+                        lock_allowed = 0;
+                    }
+                    lock_sum = 0; lock_n = 0;
+                }
+                if (lock_prev && t < floor_t && floor_t - t < frame_ticks) {
+                    cyc_frame_wait_until(&frame_wait, floor_t, freq);
+                    t = SDL_GetPerformanceCounter();
+                }
+                lock_prev = t;
+                next = t;
+                continue;
+            }
+            lock_prev = 0;
         }
         next += frame_ticks;
         /* In-between pictures (cyc_host_extras.h present_rate). They are
